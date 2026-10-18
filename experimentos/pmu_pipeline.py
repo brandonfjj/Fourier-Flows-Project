@@ -21,9 +21,22 @@ SUPUESTOS NO VERIFICADOS (no vi ff48_prueba.py ni ff_safe.py; revisar en entrena
   - .sample(n) devuelve (n, 49), tensor o ndarray
   - X en float32 (igualar con ff48_prueba.py)
 El CSV y los .npz/.json generados derivan de datos confidenciales: no van a git (results/).
+
+OPCIONES DE LOS RETOS (2026-10-18). Con sus valores por defecto el resultado es identico bit a bit al anterior:
+  --norm minmax|margen|zscore  (minmax)  margen lleva [min, max] a [m, 1-m] con --margen m (0.1)
+  --gamma G       (0.999)  decaimiento de la tasa por paso; 1.0 = tasa constante
+  --guardar-en a,b,...     ademas del final, guarda modelo y ventanas en esas epocas (pmu_sintetico_e<a>.npz).
+                           El decaimiento es por paso y no depende de --epocas: el punto a de una corrida
+                           larga es identico al final de una corrida de a epocas (verificado en la prueba de humo).
+  --valid-bloque           reserva el ultimo 15 % de la serie (con un hueco de 47 muestras) y registra la perdida
+                           de entrenamiento y de ese bloque en cada punto guardado. El min-max sigue siendo de
+                           todo el canal (para que "fuera de rango" sea el mismo).
+  --display N     (0 = epocas/5)  cada cuantos pasos se escribe la perdida en fit_*.log
+  --prueba-normalizacion   prueba de ida y vuelta de las tres normalizaciones con los datos reales y sale
 """
 import argparse
 import contextlib
+import copy
 import csv
 import json
 import multiprocessing as mp
@@ -47,6 +60,10 @@ CANALES = [
 VENTANA = 49   # longitud impar requerida por el modelo
 RECORTE = 48   # longitud final comparable con el TimeGAN
 CLAVES_FIRMA = ("semilla", "epocas", "lr", "paso", "hidden", "n_flows", "n_muestras")
+# Opciones nuevas: entran en la firma solo si no tienen su valor por defecto (las corridas viejas siguen valiendo)
+DEFECTOS_EXTRA = {"norm": "minmax", "margen": 0.1, "gamma": 0.999, "guardar_en": [], "valid_bloque": False}
+FRACCION_VALID = 0.15
+HUECO_VALID = VENTANA - 2  # 47 muestras entre el ultimo dato de entrenamiento y el primero de validacion
 
 
 def cargar_csv(ruta, canales):
@@ -78,7 +95,54 @@ def ruta_checkpoint(dir_tmp, indice, nombre):
 
 
 def firma_de(cfg):
-    return {k: cfg[k] for k in CLAVES_FIRMA}
+    f = {k: cfg[k] for k in CLAVES_FIRMA}
+    f.update({k: cfg[k] for k, v in DEFECTOS_EXTRA.items() if cfg.get(k, v) != v})
+    return f
+
+
+def preparar_normalizacion(serie, cfg):
+    """Devuelve (serie normalizada, funcion inversa, parametros). minmax conserva las expresiones originales."""
+    mn, mx = float(serie.min()), float(serie.max())
+    if mx - mn <= 0:
+        raise ValueError("Canal constante: min-max indefinido.")
+    norm = cfg.get("norm", "minmax")
+    if norm == "minmax":
+        return (serie - mn) / (mx - mn), lambda s: s * (mx - mn) + mn, {}
+    if norm == "margen":
+        m = cfg["margen"]
+        return (m + (1 - 2 * m) * (serie - mn) / (mx - mn),
+                lambda s: (s - m) / (1 - 2 * m) * (mx - mn) + mn, {"margen": m})
+    if norm == "zscore":
+        mu, sd = float(serie.mean()), float(serie.std())
+        return (serie - mu) / sd, lambda s: s * sd + mu, {"media": mu, "desv": sd}
+    raise ValueError("Normalizacion desconocida: %s" % norm)
+
+
+def prueba_ida_vuelta(datos, canales, margen):
+    """Normaliza y desnormaliza los datos reales con cada opcion; error maximo relativo al rango del canal."""
+    ok = True
+    print("%-8s %-10s %14s %14s %14s" % ("norm", "peor canal", "max|err|/rango", "min normaliz.", "max normaliz."))
+    for norm in ("minmax", "margen", "zscore"):
+        peor, nom, lo, hi = -1.0, "", np.inf, -np.inf
+        for j, c in enumerate(canales):
+            x = datos[:, j]
+            xn, inv, _ = preparar_normalizacion(x, {"norm": norm, "margen": margen})
+            e = float(np.max(np.abs(inv(xn) - x)) / (x.max() - x.min()))
+            lo, hi = min(lo, xn.min()), max(hi, xn.max())
+            if e > peor:
+                peor, nom = e, c
+        ok = ok and peor < 1e-9
+        print("%-8s %-10s %14.3e %14.4f %14.4f" % (norm, nom, peor, lo, hi))
+    print("Ida y vuelta (error < 1e-9 del rango):", "OK" if ok else "FALLA")
+    return ok
+
+
+def perdida_de(modelo, X):
+    """Perdida media (la misma de fit()) sobre un conjunto de ventanas, sin gradiente."""
+    import torch
+    with torch.no_grad():
+        _, log_pz, log_jacob = modelo(torch.from_numpy(X).float())
+        return float((-log_pz - log_jacob).mean())
 
 
 def leer_meta(ruta):
@@ -123,8 +187,16 @@ def entrenar_canal(args):
         mn, mx = float(serie.min()), float(serie.max())
         if mx - mn <= 0:
             raise ValueError("Canal %s constante: min-max indefinido." % nombre)
-        X = hacer_ventanas((serie - mn) / (mx - mn), cfg["paso"]).astype(np.float32)
+        xn, desnormalizar, params_norm = preparar_normalizacion(serie, cfg)
+        Xva = None
+        if cfg.get("valid_bloque"):
+            corte = len(serie) - int(round(FRACCION_VALID * len(serie)))  # primera muestra de validacion
+            Xva = hacer_ventanas(xn[corte:], 1).astype(np.float32)
+            xn = xn[:corte - HUECO_VALID]
+        X = hacer_ventanas(xn, cfg["paso"]).astype(np.float32)
         n_out = cfg["n_muestras"] or len(X)
+        epocas = cfg["epocas"]
+        puntos = sorted(set(cfg.get("guardar_en", [])) | ({epocas} if Xva is not None else set()))
 
         semilla = cfg["semilla"] * 1000 + indice
         lr = cfg["lr"]
@@ -137,12 +209,23 @@ def entrenar_canal(args):
             torch.manual_seed(semilla)
             modelo = FourierFlowSafe(hidden=cfg["hidden"], fft_size=VENTANA,
                                      n_flows=cfg["n_flows"], normalize=True)
+            rng_tras_init = torch.get_rng_state()   # fit() no usa numeros aleatorios: el muestreo parte de aqui
+            estados, registro = {}, []
+
+            def al_paso(k):
+                if k in puntos:
+                    registro.append({"epoca": k, "perdida_entren": perdida_de(modelo, X),
+                                     "perdida_valid": perdida_de(modelo, Xva) if Xva is not None else None})
+                    if k != epocas:
+                        estados[k] = copy.deepcopy(modelo.state_dict())
+
             # La salida de fit() va a un log por canal (en el log general salian sin nombre)
             with open(ruta_log, "a") as flog:
                 flog.write("# canal=%s intento=%d lr=%g semilla=%d\n" % (nombre, intentos, lr, semilla))
                 with contextlib.redirect_stdout(flog):
-                    modelo.fit(X, epochs=cfg["epocas"], batch_size=len(X),
-                               learning_rate=lr, display_step=max(cfg["epocas"] // 5, 1))
+                    perdidas_fit = modelo.fit(X, epochs=epocas, batch_size=len(X),
+                                              learning_rate=lr, display_step=cfg.get("display") or max(epocas // 5, 1),
+                                              gamma=cfg.get("gamma", 0.999), al_paso=al_paso if puntos else None)
             s = modelo.sample(n_out)
             s = s.detach().cpu().numpy() if hasattr(s, "detach") else np.asarray(s)
             if np.isfinite(s).all():
@@ -154,7 +237,16 @@ def entrenar_canal(args):
                     "intentos": intentos, "error": "NaN tras todos los reintentos"}
 
         sint = sint[:, :RECORTE].astype(np.float64)
-        desnorm = sint * (mx - mn) + mn
+        desnorm = desnormalizar(sint)
+        extra = {}
+        for k in sorted(estados):        # puntos intermedios: mismo estado aleatorio que una corrida de k epocas
+            modelo.load_state_dict(estados[k])
+            torch.set_rng_state(rng_tras_init)
+            s = modelo.sample(n_out)
+            s = s.detach().cpu().numpy() if hasattr(s, "detach") else np.asarray(s)
+            extra["sintetico_e%d" % k] = desnormalizar(s[:, :RECORTE].astype(np.float64))
+        if puntos or cfg.get("display"):
+            extra["perdidas"] = np.asarray(perdidas_fit, dtype=np.float64)
         perdidas = perdidas_de_log(ruta_log)
         meta = {"firma": firma_de(cfg), "indice": indice, "nombre": nombre,
                 "min": mn, "max": mx, "lr_usado": lr, "intentos": intentos,
@@ -164,8 +256,13 @@ def entrenar_canal(args):
                 "semilla_canal": semilla, "n_ventanas_entrenamiento": int(len(X)),
                 "n_ventanas_sinteticas": int(len(sint)),
                 "segundos": round(time.time() - t0, 1)}
+        if params_norm or puntos:
+            meta.update({"params_norm": params_norm, "registro_puntos": registro,
+                         "no_finitos_por_punto": {k: int(np.sum(~np.isfinite(v))) for k, v in extra.items()
+                                                  if k.startswith("sintetico_e")},
+                         "n_ventanas_validacion": int(len(Xva)) if Xva is not None else 0})
         np.savez(ruta_checkpoint(cfg["dir_tmp"], indice, nombre),
-                 sintetico=desnorm, min=mn, max=mx, meta=json.dumps(meta))
+                 sintetico=desnorm, min=mn, max=mx, meta=json.dumps(meta), **extra)
         meta["ok"] = True
         return meta
     except Exception:
@@ -177,8 +274,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--csv", default="data/PMU_AlexyDonald2.csv")
-    p.add_argument("--salida", required=True,
-                   help="Ruta .npz, p. ej. results/runs/<id>/pmu_sintetico.npz (sin valor por defecto)")
+    p.add_argument("--salida",
+                   help="Ruta .npz, p. ej. results/runs/<id>/pmu_sintetico.npz (obligatoria, sin valor por defecto)")
     p.add_argument("--semilla", type=int, default=0)
     p.add_argument("--epocas", type=int, default=2000)
     p.add_argument("--lr", type=float, default=1e-4)
@@ -191,12 +288,33 @@ def main():
     p.add_argument("--max_reintentos", type=int, default=2)
     p.add_argument("--canales", default="", help="Subconjunto separado por comas (para pruebas)")
     p.add_argument("--reanudar", action="store_true")
+    p.add_argument("--norm", choices=("minmax", "margen", "zscore"), default="minmax")
+    p.add_argument("--margen", type=float, default=0.1, help="Solo con --norm margen: [min, max] -> [m, 1-m]")
+    p.add_argument("--gamma", type=float, default=0.999, help="Decaimiento de la tasa por paso (1.0 = constante)")
+    p.add_argument("--guardar-en", dest="guardar_en", default="",
+                   help="Epocas intermedias separadas por comas (p. ej. 2000,4000); la final siempre se guarda")
+    p.add_argument("--valid-bloque", dest="valid_bloque", action="store_true",
+                   help="Reserva el ultimo 15 %% (hueco de 47) y registra su perdida en cada punto")
+    p.add_argument("--display", type=int, default=0, help="Paso del registro de perdida (0 = epocas/5)")
+    p.add_argument("--prueba-normalizacion", dest="prueba_normalizacion", action="store_true",
+                   help="Solo prueba ida y vuelta de las normalizaciones con los datos reales")
     a = p.parse_args()
 
     canales = [c.strip() for c in a.canales.split(",") if c.strip()] or CANALES
     desconocidos = [c for c in canales if c not in CANALES]
     if desconocidos:
         sys.exit("Canales desconocidos: %s" % desconocidos)
+    guardar_en = sorted(int(x) for x in a.guardar_en.split(",") if x.strip())
+    if any(k <= 0 or k > a.epocas for k in guardar_en):
+        sys.exit("--guardar-en: cada punto debe estar entre 1 y --epocas (%d)" % a.epocas)
+    guardar_en = [k for k in guardar_en if k != a.epocas]   # el final ya se guarda siempre
+    if a.norm == "margen" and not 0 <= a.margen < 0.5:
+        sys.exit("--margen debe estar en [0, 0.5)")
+    if a.prueba_normalizacion:
+        datos = cargar_csv(a.csv, canales)
+        sys.exit(0 if prueba_ida_vuelta(datos, canales, a.margen) else 1)
+    if not a.salida:
+        p.error("falta --salida")
 
     salida = a.salida
     os.makedirs(os.path.dirname(salida) or ".", exist_ok=True)
@@ -213,7 +331,8 @@ def main():
     cfg = {"paso": a.paso, "lr": a.lr, "epocas": a.epocas, "hidden": a.hidden,
            "n_flows": a.n_flows, "semilla": a.semilla, "n_muestras": a.n_muestras,
            "max_reintentos": a.max_reintentos, "dir_tmp": dir_tmp,
-           "raiz_repo": os.getcwd()}
+           "raiz_repo": os.getcwd(), "norm": a.norm, "margen": a.margen, "gamma": a.gamma,
+           "guardar_en": guardar_en, "valid_bloque": a.valid_bloque, "display": a.display}
     firma = firma_de(cfg)
 
     tareas = []
@@ -240,6 +359,7 @@ def main():
 
     # Ensamblado (N, 48, C), solo con checkpoints de esta configuracion
     partes, mins, maxs, por_canal = [], [], [], {}
+    puntos = {k: [] for k in guardar_en}
     for nombre in canales:
         i = CANALES.index(nombre)
         ruta = ruta_checkpoint(dir_tmp, i, nombre)
@@ -254,6 +374,8 @@ def main():
         mins.append(float(z["min"]))
         maxs.append(float(z["max"]))
         por_canal[nombre] = meta
+        for k in guardar_en:
+            puntos[k].append(z["sintetico_e%d" % k])
     arreglo = np.stack(partes, axis=-1)
 
     config = {"semilla_base": a.semilla, "semilla_canal": "semilla_base*1000 + indice_global_canal",
@@ -264,11 +386,23 @@ def main():
               "canales": canales, "forma": list(arreglo.shape), "por_canal": por_canal,
               "python": platform.python_version(), "nproc": os.cpu_count(),
               "tiempo_esta_invocacion_s": round(time.time() - t0, 1)}
-    np.savez(salida, sintetico=arreglo, canales=np.array(canales), minimos=np.array(mins),
-             maximos=np.array(maxs), semilla=a.semilla, config=json.dumps(config))
-    with open(os.path.splitext(salida)[0] + ".json", "w") as f:
-        json.dump(config, f, indent=2)
-    print("Guardado %s con forma %s" % (salida, arreglo.shape))
+    extras = {k: cfg[k] for k, v in DEFECTOS_EXTRA.items() if cfg[k] != v}
+    if extras:   # solo si se uso alguna opcion nueva: la salida por defecto queda como antes
+        config["opciones_retos"] = extras
+        config["normalizacion"] = {"minmax": "min-max sobre todo el canal",
+                                   "margen": "min-max sobre todo el canal a [m, 1-m]",
+                                   "zscore": "(x - media)/desv sobre todo el canal"}[a.norm]
+    salidas = [(salida, arreglo, None)] + [
+        (os.path.splitext(salida)[0] + "_e%d.npz" % k, np.stack(v, axis=-1), k) for k, v in sorted(puntos.items())]
+    for ruta_s, arr, k in salidas:
+        cfg_s = dict(config, forma=list(arr.shape))
+        if k is not None:
+            cfg_s["epoca_punto"] = k
+        np.savez(ruta_s, sintetico=arr, canales=np.array(canales), minimos=np.array(mins),
+                 maximos=np.array(maxs), semilla=a.semilla, config=json.dumps(cfg_s))
+        with open(os.path.splitext(ruta_s)[0] + ".json", "w") as f:
+            json.dump(cfg_s, f, indent=2)
+        print("Guardado %s con forma %s" % (ruta_s, arr.shape))
 
 
 if __name__ == "__main__":
