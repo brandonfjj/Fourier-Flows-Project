@@ -16,7 +16,14 @@ Referencia real: todas las ventanas de 48 con paso 1 (como validar_salida.py y m
 
 Regla de decision: una condicion tiene "efecto" en una metrica y canal si |media_cond - media_base| > desv_base
 (desviacion entre las 3 semillas de la linea base, ddof=1). Descriptivo (n = 3), no una prueba estadistica.
-Salidas: results/retos/analisis/tabla_<EXP>.csv, figs/<EXP>_*.png, reporte.txt
+Ademas:
+  pareadas_<EXP>.csv (E1, E1b): por semilla y canal, (metrica en 4000) - (en 2000) y (8000) - (2000) de la MISMA
+                                corrida; media +- desv sobre semillas y si las 3 semillas tienen el mismo signo
+  E1_vs_E1b.csv                 por punto (2000, 4000, 8000): E1 y E1b lado a lado (solo cambia gamma) y la
+                                diferencia pareada por semilla (E1b - E1)
+  comparable = "no comparable" si alguna corrida usada (o la linea base de ese canal) activo la guardia de NaN
+               (intentos >= 2 o lr_usado distinta de la lr inicial). intentos empieza en 1 (= sin reintento).
+Salidas: results/retos/analisis/{tabla_<EXP>,pareadas_<EXP>,E1_vs_E1b}.csv, figs/<EXP>_*.png, reporte.txt
 """
 import argparse
 import csv
@@ -78,6 +85,16 @@ def cargar(ruta):
     return z["sintetico"][:, :, [canales.index(c) for c in usar]], usar, json.loads(str(z["config"]))
 
 
+def uso_guardia(cfg, canal):
+    """True si el canal se reentreno por NaN (intentos >= 2) o termino con una lr distinta de la inicial."""
+    m = cfg["por_canal"][canal]
+    return int(m.get("intentos", 1)) >= 2 or not np.isclose(float(m["lr_usado"]), float(cfg["lr_inicial"]))
+
+
+def marca(sel_flags):
+    return "no comparable" if any(sel_flags) else "si"
+
+
 def perdidas_registro(dir_corrida):
     """{(canal, epoca): (entren, valid)} desde la meta de los checkpoints por canal."""
     out = {}
@@ -99,10 +116,11 @@ def linea_base(ref):
     """{canal: {metrica: [s0, s1, s2]}} de las corridas base."""
     base = {}
     for _, d in ms.CORRIDAS:
-        s, can, _ = cargar(str(ROOT / "results" / "runs" / d / "pmu_sintetico.npz"))
+        s, can, cfg = cargar(str(ROOT / "results" / "runs" / d / "pmu_sintetico.npz"))
         for c, m in ref.metricas(s, can).items():
             for n, v in m.items():
                 base.setdefault(c, {}).setdefault(n, []).append(v)
+            base[c].setdefault("_guardia", []).append(uso_guardia(cfg, c))
     return base
 
 
@@ -115,13 +133,15 @@ def recoger(ref, dir_exp):
             continue
         sem, cond = int(m.group(1)), m.group(2)
         perd = perdidas_registro(dir_c)
+        _, can_f, cfg_f = cargar(os.path.join(dir_c, "pmu_sintetico.npz"))   # la guardia se juzga por corrida
+        guardia_c = {c: uso_guardia(cfg_f, c) for c in can_f}
         for ruta in sorted(glob.glob(os.path.join(dir_c, "pmu_sintetico*.npz"))):
             s, can, cfg = cargar(ruta)
             ep = cfg.get("epoca_punto", cfg["epocas"])
             for c, met in ref.metricas(s, can).items():
                 pe, pv = perd.get((c, ep), (None, None))
                 filas.append(dict(met, cond=cond, semilla=sem, epoca=ep, canal=c,
-                                  perdida_entren=pe, perdida_valid=pv,
+                                  perdida_entren=pe, perdida_valid=pv, guardia=guardia_c[c],
                                   no_finitos=int(np.sum(~np.isfinite(s[:, :, can.index(c)])))))
     return filas
 
@@ -129,7 +149,7 @@ def recoger(ref, dir_exp):
 def tabla(exp, filas, base, out):
     grupos = sorted({(f["cond"], f["epoca"]) for f in filas}, key=lambda t: (t[0], t[1]))
     cab = ["condicion", "epoca", "canal", "metrica", "n", "media", "desv", "base_media", "base_desv",
-           "diferencia", "efecto"]
+           "diferencia", "efecto", "comparable"]
     filas_t = []
     for cond, ep in grupos:
         for c in CH3:
@@ -143,18 +163,95 @@ def tabla(exp, filas, base, out):
                 bm, bd, _ = estad(base[c][n]) if n in base[c] else (float("nan"), float("nan"), 0)
                 dif = m - bm
                 ef = "" if not np.isfinite(bm) else ("si" if abs(dif) > bd else "no")
-                filas_t.append([cond, ep, c, n, k, m, d, bm, bd, dif, ef])
+                filas_t.append([cond, ep, c, n, k, m, d, bm, bd, dif, ef,
+                                marca([f["guardia"] for f in sel] + base[c]["_guardia"])])
     with open(str(out / ("tabla_%s.csv" % exp)), "w", newline="") as f:
         f.write("# media +- desv entre semillas (ddof=1). base = results/runs semillas 0-2 (paso 5, min-max, 2000 ep). "
                 "efecto = |diferencia| > base_desv.\n")
         w = csv.writer(f)
         w.writerow(cab)
         w.writerows(filas_t)
-    p("\n[%s] %-14s %6s %-9s %-18s %2s %11s %10s | %11s %10s | %s" % (
-        exp, "condicion", "epoca", "canal", "metrica", "n", "media", "desv", "base", "desv_b", "efecto"))
+    p("\n[%s] %-14s %6s %-9s %-18s %2s %11s %10s | %11s %10s | %-6s %s" % (
+        exp, "condicion", "epoca", "canal", "metrica", "n", "media", "desv", "base", "desv_b", "efecto", "comparable"))
     for r in filas_t:
-        p("[%s] %-14s %6d %-9s %-18s %2d %11.4g %10.3g | %11.4g %10.3g | %s" % tuple([exp] + r[:9] + [r[10]]))
+        p("[%s] %-14s %6d %-9s %-18s %2d %11.4g %10.3g | %11.4g %10.3g | %-6s %s" % tuple([exp] + r[:9] + r[10:]))
     return filas_t
+
+
+def mismo_signo(v):
+    if len(v) < 3:
+        return "n<3"
+    return "si" if (all(x > 0 for x in v) or all(x < 0 for x in v)) else "no"
+
+
+def pareadas(exp, filas, out):
+    """(metrica en epoca k) - (metrica en la primera epoca guardada) dentro de la misma corrida, por semilla."""
+    cab = ["condicion", "canal", "metrica", "comparacion", "n", "media", "desv", "mismo_signo", "por_semilla",
+           "comparable"]
+    filas_p = []
+    for cond in sorted({f["cond"] for f in filas}):
+        eps = sorted({f["epoca"] for f in filas if f["cond"] == cond})
+        if len(eps) < 2:
+            continue
+        e0 = eps[0]
+        for c in CH3:
+            for n in METRICAS + ["perdida_entren", "perdida_valid"]:
+                for ek in eps[1:]:
+                    difs, sems, flags = [], [], []
+                    for sem in sorted({f["semilla"] for f in filas if f["cond"] == cond}):
+                        a = [f for f in filas if f["cond"] == cond and f["semilla"] == sem and f["canal"] == c
+                             and f["epoca"] == e0]
+                        b = [f for f in filas if f["cond"] == cond and f["semilla"] == sem and f["canal"] == c
+                             and f["epoca"] == ek]
+                        if a and b and a[0][n] is not None and b[0][n] is not None:
+                            difs.append(b[0][n] - a[0][n])
+                            sems.append("s%d:%+.4g" % (sem, difs[-1]))
+                            flags += [a[0]["guardia"], b[0]["guardia"]]
+                    if not difs:
+                        continue
+                    m, d, k = estad(difs)
+                    filas_p.append([cond, c, n, "%d-%d" % (ek, e0), k, m, d, mismo_signo(difs), " ".join(sems),
+                                    marca(flags)])
+    with open(str(out / ("pareadas_%s.csv" % exp)), "w", newline="") as f:
+        f.write("# diferencia pareada dentro de la misma corrida (misma semilla y canal); media +- desv sobre semillas\n")
+        w = csv.writer(f)
+        w.writerow(cab)
+        w.writerows(filas_p)
+    p("\n[%s pareadas] %-12s %-9s %-18s %-10s %2s %11s %10s %6s %s" % (
+        exp, "condicion", "canal", "metrica", "comparac.", "n", "media", "desv", "signo", "comparable"))
+    for r in filas_p:
+        p("[%s pareadas] %-12s %-9s %-18s %-10s %2d %+11.4g %10.3g %6s %s" % tuple([exp] + r[:8] + r[9:]))
+
+
+def e1_vs_e1b(f1, f1b, out):
+    """E1 y E1b por punto; solo cambia gamma. Diferencia pareada por semilla: E1b - E1."""
+    cab = ["epoca", "canal", "metrica", "E1_media", "E1_desv", "E1b_media", "E1b_desv", "dif_medias",
+           "dif_pareada_media", "dif_pareada_desv", "n_pares", "mismo_signo", "comparable"]
+    filas_x = []
+    for ep in sorted({f["epoca"] for f in f1} & {f["epoca"] for f in f1b}):
+        for c in CH3:
+            for n in METRICAS + ["perdida_entren", "perdida_valid"]:
+                a = {f["semilla"]: f for f in f1 if f["epoca"] == ep and f["canal"] == c and f[n] is not None}
+                b = {f["semilla"]: f for f in f1b if f["epoca"] == ep and f["canal"] == c and f[n] is not None}
+                if not a or not b:
+                    continue
+                ma, da, _ = estad([x[n] for x in a.values()])
+                mb, db, _ = estad([x[n] for x in b.values()])
+                comunes = sorted(set(a) & set(b))
+                difs = [b[s][n] - a[s][n] for s in comunes]
+                mp, dp, k = estad(difs)
+                flags = [x["guardia"] for x in list(a.values()) + list(b.values())]
+                filas_x.append([ep, c, n, ma, da, mb, db, mb - ma, mp, dp, k, mismo_signo(difs), marca(flags)])
+    with open(str(out / "E1_vs_E1b.csv"), "w", newline="") as f:
+        f.write("# E1 (gamma 0.999) vs E1b (gamma 1.0); dif = E1b - E1; pareada = misma semilla\n")
+        w = csv.writer(f)
+        w.writerow(cab)
+        w.writerows(filas_x)
+    p("\n[E1 vs E1b] %6s %-9s %-18s %11s %11s %11s %11s %6s %s" % (
+        "epoca", "canal", "metrica", "E1", "E1b", "dif_par", "desv_par", "signo", "comparable"))
+    for r in filas_x:
+        p("[E1 vs E1b] %6d %-9s %-18s %11.4g %11.4g %+11.4g %11.3g %6s %s" % (
+            r[0], r[1], r[2], r[3], r[5], r[8], r[9], r[11], r[12]))
 
 
 def figura_e1(exp, filas_t, base, out):
@@ -237,8 +334,10 @@ def main():
     for c in CH3:
         p("  %-9s " % c + "  ".join("%s %.4g+-%.2g" % (n, np.mean(base[c][n]), np.std(base[c][n], ddof=1))
                                     for n in METRICAS))
-    hechos = 0
-    for exp in ("E1", "E1b", "E2", "E3"):
+    if any(any(base[c]["_guardia"]) for c in CH3):
+        p("AVISO: la linea base uso la guardia de NaN en %s" % [c for c in CH3 if any(base[c]["_guardia"])])
+    hechos, por_exp = 0, {}
+    for exp in ("E1", "E1b", "E2", "E2c", "E3"):
         d = os.path.join(a.raiz, exp)
         if not os.path.isdir(d):
             p("\n[%s] sin corridas en %s" % (exp, d))
@@ -250,12 +349,19 @@ def main():
         malos = sorted({(f["cond"], f["semilla"], f["epoca"], f["canal"]) for f in filas if f["no_finitos"]})
         if malos:
             p("[%s] AVISO: valores no finitos en %s" % (exp, malos))
+        guard = sorted({(f["cond"], f["semilla"], f["canal"]) for f in filas if f["guardia"]})
+        if guard:
+            p("[%s] AVISO: guardia de NaN usada (no comparable): %s" % (exp, guard))
         ft = tabla(exp, filas, base, out)
         if exp.startswith("E1"):
+            pareadas(exp, filas, out)
             figura_e1(exp, ft, base, out)
         else:
             figura_barras(exp, ft, base, out)
+        por_exp[exp] = filas
         hechos += 1
+    if "E1" in por_exp and "E1b" in por_exp:
+        e1_vs_e1b(por_exp["E1"], por_exp["E1b"], out)
     with open(str(out / "reporte.txt"), "w") as f:
         f.write("\n".join(_rep) + "\n")
     p("\nExperimentos analizados: %d. Salida en %s" % (hechos, out))
