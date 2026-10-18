@@ -321,4 +321,134 @@ p("\nTasa de aprendizaje: inicial %.3g; paso 1600 %.3g; paso 1999 %.3g; tasa acu
   "pasos 2000-7999 = %.4f; 2000-infinito = %.4f"
   % (LR0, lr_paso[1600], lr_paso[1999], lr_paso.sum(), (LR0 * GAMMA ** np.arange(2000, 8000)).sum(),
      LR0 * GAMMA ** 2000 / (1 - GAMMA)))
+
+# ============================== 1.5 ==============================
+titulo("1.5 Senoide ajustada por ventana: a + b cos(2 pi 49.9 t) + c sin(2 pi 49.9 t), minimos cuadrados")
+# Misma frecuencia y vector de tiempo que el estudio del desfase Vb-Va (metricas_semillas._T: 48 muestras, dt = 5e-5 s)
+BASE_SEN = np.column_stack([np.ones(V), np.cos(2 * np.pi * 49.9 * ms._T), np.sin(2 * np.pi * 49.9 * ms._T)])
+PINV_SEN = np.linalg.pinv(BASE_SEN)                       # (3, 48)
+p("Base: 48 muestras = %.3f ciclos de 49.9 Hz; numero de condicion de la base = %.3g"
+  % (48 * 5e-5 * 49.9, np.linalg.cond(BASE_SEN)))
+
+
+def ajuste_seno(w):
+    """w: (N, 48) -> coeficientes (N, 3) [a, b, c], senoide ajustada (N, 48), R^2 (N,)"""
+    coef = w.dot(PINV_SEN.T)
+    aj = coef.dot(BASE_SEN.T)
+    ss_res = ((w - aj) ** 2).sum(axis=1)
+    ss_tot = ((w - w.mean(axis=1, keepdims=True)) ** 2).sum(axis=1)
+    return coef, aj, 1.0 - ss_res / np.maximum(ss_tot, 1e-30)
+
+
+def regimen_real(canal, n):
+    """Regimen por inicio de ventana (limites de CLAUDE.md / metricas_semillas): sano, falla, sobretension."""
+    r = np.array(["sano"] * n, dtype=object)
+    fin_falla = 5700 if canal.startswith("L4") else 4600     # en L4 la falla se extiende hasta ~5600
+    r[1500:fin_falla] = "falla"
+    r[10500:13800] = "sobretension"
+    return r
+
+
+def fuera_pct(x):
+    return 100.0 * float(np.mean((x < 0) | (x > 1)))
+
+
+filas15, res15 = [], {}
+for c, j in zip(INDEP13, j13):
+    coef_r, aj_r, r2_r = ajuste_seno(w1[:, :, j])
+    amp_r, niv_r = np.hypot(coef_r[:, 1], coef_r[:, 2]), coef_r[:, 0]
+    reg = regimen_real(c, len(w1))
+    sano = reg == "sano"
+    amp_ref, niv_ref = float(np.median(amp_r[sano])), float(np.median(niv_r[sano]))
+    r = res15.setdefault(c, {})
+    for k in SEM:
+        s = sint[k][:, :, j]
+        coef_s, aj_s, r2_s = ajuste_seno(s)
+        amp_s, niv_s = np.hypot(coef_s[:, 1], coef_s[:, 2]), coef_s[:, 0]
+        f_tot = (s < 0) | (s > 1)
+        f_aj = (aj_s < 0) | (aj_s > 1)
+        # Contrafactuales: solo un parametro se lleva al valor tipico del real sano (la fase sintetica se conserva)
+        osc = aj_s - niv_s[:, None]                                   # parte oscilante ajustada
+        con_nivel_real = niv_ref + osc
+        con_amp_real = niv_s[:, None] + osc * (amp_ref / np.maximum(amp_s, 1e-12))[:, None]
+        con_ambos_real = niv_ref + osc * (amp_ref / np.maximum(amp_s, 1e-12))[:, None]   # solo queda la fase
+        for n, v in (("fuera_total", 100.0 * f_tot.mean()), ("fuera_senoide", 100.0 * f_aj.mean()),
+                     ("fuera_senoide_nivel_real", fuera_pct(con_nivel_real)),
+                     ("fuera_senoide_amp_real", fuera_pct(con_amp_real)),
+                     ("fuera_senoide_ambos_real", fuera_pct(con_ambos_real)),
+                     ("corr_nivel_amp", float(np.corrcoef(niv_s, amp_s)[0, 1])),
+                     ("frac_fuera_explicada", float(np.mean(f_aj[f_tot])) if f_tot.any() else np.nan),
+                     ("amp_p5", np.percentile(amp_s, 5)), ("amp_p50", np.percentile(amp_s, 50)),
+                     ("amp_p95", np.percentile(amp_s, 95)), ("niv_p5", np.percentile(niv_s, 5)),
+                     ("niv_p50", np.percentile(niv_s, 50)), ("niv_p95", np.percentile(niv_s, 95)),
+                     ("r2_p5", np.percentile(r2_s, 5)), ("r2_p50", np.percentile(r2_s, 50))):
+            r.setdefault("sint_" + n, []).append(float(v))
+    # Control: real + ruido gaussiano con la desviacion del temblor sintetico (1.2 d); mide cuanto dispersa el
+    # ruido por si solo la amplitud y el nivel estimados en 0.12 ciclos
+    rs = np.random.RandomState(500 + j)
+    sig = float(np.mean(res[c]["sigma_resid_sint"]))
+    coef_c, _, _ = ajuste_seno(w1[:, :, j] + rs.normal(0.0, sig, size=w1[:, :, j].shape))
+    amp_c, niv_c = np.hypot(coef_c[:, 1], coef_c[:, 2]), coef_c[:, 0]
+    for n, v in (("amp_p5", np.percentile(amp_c[sano], 5)), ("amp_p95", np.percentile(amp_c[sano], 95)),
+                 ("niv_p5", np.percentile(niv_c[sano], 5)), ("niv_p95", np.percentile(niv_c[sano], 95))):
+        r["ctrl_ruido_sano_" + n] = [float(v)]
+    for nreg, m in (("todas", np.ones(len(w1), dtype=bool)), ("sano", sano), ("falla", reg == "falla"),
+                    ("sobretension", reg == "sobretension")):
+        r["real_%s_n" % nreg] = [int(m.sum())]
+        for n, v in (("amp_p5", np.percentile(amp_r[m], 5)), ("amp_p50", np.percentile(amp_r[m], 50)),
+                     ("amp_p95", np.percentile(amp_r[m], 95)), ("niv_p5", np.percentile(niv_r[m], 5)),
+                     ("niv_p50", np.percentile(niv_r[m], 50)), ("niv_p95", np.percentile(niv_r[m], 95)),
+                     ("r2_p5", np.percentile(r2_r[m], 5)), ("r2_p50", np.percentile(r2_r[m], 50)),
+                     ("fuera_senoide", fuera_pct(aj_r[m]))):
+            r["real_%s_%s" % (nreg, n)] = [float(v)]
+cols15 = list(res15[INDEP13[0]].keys())
+for c in INDEP13:
+    filas15.append([c] + [float(np.nanmean(res15[c][n])) for n in cols15])
+filas15.append(["MEDIA13"] + [float(np.nanmean([f[i + 1] for f in filas15])) for i in range(len(cols15))])
+guardar_csv("1_5_senoide_ajustada.csv", ["canal"] + cols15, filas15,
+            "Unidades normalizadas con el min-max real; sint = promedio de 3 semillas; amp = sqrt(b^2+c^2), niv = a. "
+            "Contrafactuales: nivel o amplitud llevados a la mediana del real sano, fase sintetica conservada.")
+i15 = {n: i + 1 for i, n in enumerate(cols15)}
+g = lambda f, n: f[i15[n]]  # noqa: E731
+p("a) Amplitud sqrt(b^2+c^2) y nivel a (percentiles 5/50/95), sintetico vs real (todas las ventanas paso 1):")
+p("%-9s | %6s %6s %6s | %6s %6s %6s || %6s %6s %6s | %6s %6s %6s" % (
+    "canal", "Ap5_s", "Ap50_s", "Ap95_s", "Ap5_r", "Ap50_r", "Ap95_r", "ap5_s", "ap50_s", "ap95_s",
+    "ap5_r", "ap50_r", "ap95_r"))
+for f in filas15:
+    p("%-9s | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f || %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f" % tuple(
+        [f[0]] + [g(f, "sint_amp_p%d" % q) for q in (5, 50, 95)] + [g(f, "real_todas_amp_p%d" % q) for q in (5, 50, 95)]
+        + [g(f, "sint_niv_p%d" % q) for q in (5, 50, 95)] + [g(f, "real_todas_niv_p%d" % q) for q in (5, 50, 95)]))
+p("\nb) Calidad del ajuste (R^2 p5 / p50) y % fuera de [0,1] de la senoide ajustada del REAL, por regimen:")
+p("%-9s | %11s | %11s %7s | %11s %7s | %11s %7s | %11s %7s" % (
+    "canal", "sint R2", "real sano", "fuera", "falla", "fuera", "sobret.", "fuera", "todas", "fuera"))
+for f in filas15:
+    p("%-9s | %5.3f %5.3f | %5.3f %5.3f %7.2f | %5.3f %5.3f %7.2f | %5.3f %5.3f %7.2f | %5.3f %5.3f %7.2f" % tuple(
+        [f[0], g(f, "sint_r2_p5"), g(f, "sint_r2_p50")] + sum(
+            [[g(f, "real_%s_r2_p5" % r_), g(f, "real_%s_r2_p50" % r_), g(f, "real_%s_fuera_senoide" % r_)]
+             for r_ in ("sano", "falla", "sobretension", "todas")], [])))
+p("\nc) % fuera de [0,1] en el sintetico: completo, solo la senoide ajustada, y contrafactuales:")
+p("%-9s %8s %9s %10s %10s %10s %10s %9s %9s %9s" % ("canal", "completo", "senoide", "explicada", "nivel_real",
+                                                    "amp_real", "ambos_real", "corr(a,A)", "anchoA/r",
+                                                    "anchoa/r"))
+for f in filas15:
+    p("%-9s %8.2f %9.2f %10.3f %10.2f %10.2f %10.2f %9.2f %9.1f %9.1f" % (
+        f[0], g(f, "sint_fuera_total"), g(f, "sint_fuera_senoide"), g(f, "sint_frac_fuera_explicada"),
+        g(f, "sint_fuera_senoide_nivel_real"), g(f, "sint_fuera_senoide_amp_real"),
+        g(f, "sint_fuera_senoide_ambos_real"), g(f, "sint_corr_nivel_amp"),
+        (g(f, "sint_amp_p95") - g(f, "sint_amp_p5")) / max(g(f, "real_sano_amp_p95") - g(f, "real_sano_amp_p5"), 1e-12),
+        (g(f, "sint_niv_p95") - g(f, "sint_niv_p5")) / max(g(f, "real_sano_niv_p95") - g(f, "real_sano_niv_p5"), 1e-12)))
+p("ambos_real = nivel y amplitud a la vez en el valor tipico del real sano (solo queda la fase sintetica).")
+p("anchoA/r, anchoa/r = ancho p5-p95 de amplitud / nivel del sintetico entre el del real sano (en MEDIA13, con los "
+  "percentiles promedio; en L4Ia no tiene sentido: el real sano es constante).")
+p("explicada = fraccion de los valores fuera del sintetico cuya senoide ajustada tambien esta fuera.")
+p("nivel_real / amp_real = % fuera de la senoide ajustada si SOLO el nivel / SOLO la amplitud toma el valor tipico del "
+  "real sano (mediana); lo demas queda como en el sintetico.")
+p("Las ventanas sinteticas no tienen posicion temporal: su regimen es no determinado.")
+p("\nd) Control: real sano + ruido con la desviacion del temblor sintetico. Rango p5-p95 de amplitud y nivel:")
+p("%-9s | %15s %15s | %15s %15s" % ("canal", "amp real sano", "amp ctrl ruido", "niv real sano", "niv ctrl ruido"))
+for f in filas15:
+    p("%-9s | %7.3f-%-7.3f %7.3f-%-7.3f | %7.3f-%-7.3f %7.3f-%-7.3f" % (
+        f[0], g(f, "real_sano_amp_p5"), g(f, "real_sano_amp_p95"), g(f, "ctrl_ruido_sano_amp_p5"),
+        g(f, "ctrl_ruido_sano_amp_p95"), g(f, "real_sano_niv_p5"), g(f, "real_sano_niv_p95"),
+        g(f, "ctrl_ruido_sano_niv_p5"), g(f, "ctrl_ruido_sano_niv_p95")))
 _reporte.close()
