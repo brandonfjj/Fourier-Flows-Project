@@ -74,7 +74,7 @@ echo "== 2/4 validacion"
 "${CMD_VAL[@]}" | tee "$R/validacion.log" || { echo "FALLO la validacion (codigo != 0: NaN o forma incorrecta); no se grafica." >&2; exit 1; }
 echo "== 3/4 figuras"
 "${CMD_FIG[@]}" > "$R/figuras.log" 2>&1 || { echo "FALLO las figuras; ver $R/figuras.log" >&2; exit 1; }
-tail -3 "$R/figuras.log"
+tail -6 "$R/figuras.log"   # las 6 figuras (fig1-fig6)
 echo "== 4/4 tabla de corridas"
 "${CMD_TAB[@]}"
 echo "== Listo en $(( $(date +%s) - T0 )) s: $R"
