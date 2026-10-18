@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# lanzar_retos.sh -- Experimentos de los retos del profesor (E1, E1b, E2, E3). 3 canales x semillas 0, 1, 2.
+#
+# Cada corrida va a results/retos/<EXP>/s<semilla>_<condicion>/ con pipeline.log, comando.txt,
+# pmu_sintetico*.npz y validacion*.csv (uno por punto guardado). NO sobrescribe: aborta si la carpeta tiene contenido.
+# La linea base (paso 5, min-max, 2000 epocas, gamma 0.999) ya existe en results/runs/ y no se repite.
+#
+#   E1   convergencia: 8000 epocas, guarda en 2000/4000/8000, bloque de validacion, perdida cada 100 pasos
+#   E1b  igual que E1 pero sin decaimiento de la tasa (--gamma 1.0)       [solo si se decide; ver informe]
+#   E2   normalizacion: margen 0.1 y zscore, 2000 epocas                  [el informe recomienda reducirlo]
+#   E3   paso 1, 2000 epocas (mismas 2000 actualizaciones que paso 5: el lote es todo el conjunto)
+#
+# Uso:
+#   experimentos/lanzar_retos.sh E1 --dry-run
+#   nohup experimentos/lanzar_retos.sh E1 > /dev/null 2>&1 &      # luego: tail -F results/retos/E1/lanzador.log
+# Opciones: --semillas "0 1 2"  --paralelo N (semillas a la vez; cada una usa 3 procesos)  --dry-run
+set -euo pipefail
+
+PY="$HOME/miniconda3/envs/py36_ff/bin/python"
+RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CANALES="BUS10Va,BUS10Vc,L4Ia_FLT"
+NMUESTRAS=19953
+
+EXP="${1:-}"; shift || true
+SEMILLAS="0 1 2"; DRY=0; PARALELO=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --semillas) SEMILLAS="$2"; shift 2;;
+    --paralelo) PARALELO="$2"; shift 2;;
+    --dry-run)  DRY=1; shift;;
+    -h|--help)  sed -n '2,19p' "$0"; exit 0;;
+    *) echo "Argumento desconocido: $1" >&2; exit 2;;
+  esac
+done
+
+# condiciones: "nombre|argumentos extra"; paralelo por defecto segun memoria (paso 1 ~0.9 GB por proceso)
+case "$EXP" in
+  E1)  CONDS=("e8000_g0999|--epocas 8000 --guardar-en 2000,4000 --valid-bloque --display 100"); PAR=${PARALELO:-3};;
+  E1b) CONDS=("e8000_g1|--epocas 8000 --guardar-en 2000,4000 --valid-bloque --display 100 --gamma 1.0"); PAR=${PARALELO:-3};;
+  E2)  CONDS=("margen01|--epocas 2000 --norm margen --margen 0.1" "zscore|--epocas 2000 --norm zscore"); PAR=${PARALELO:-3};;
+  E3)  CONDS=("paso1_e2000|--epocas 2000 --paso 1"); PAR=${PARALELO:-1};;
+  *) echo "Experimento desconocido: '$EXP' (E1, E1b, E2, E3)" >&2; exit 2;;
+esac
+
+cd "$RAIZ"
+BASE="results/retos/$EXP"
+TRABAJOS=()
+for cond in "${CONDS[@]}"; do
+  nombre="${cond%%|*}"; extra="${cond#*|}"
+  for s in $SEMILLAS; do
+    R="$BASE/s${s}_${nombre}"
+    if [ -d "$R" ] && [ -n "$(ls -A "$R")" ]; then
+      echo "ABORTO: $R ya tiene contenido (no se sobrescribe)." >&2; exit 1
+    fi
+    TRABAJOS+=("$R|$PY -u experimentos/pmu_pipeline.py --semilla $s --canales $CANALES --workers 3 --n_muestras $NMUESTRAS $extra --salida $R/pmu_sintetico.npz")
+  done
+done
+
+echo "[$EXP] ${#TRABAJOS[@]} corridas de 3 canales, $PAR a la vez (cada una con 3 procesos)"
+if [ "$DRY" -eq 1 ]; then
+  for t in "${TRABAJOS[@]}"; do echo "  ${t%%|*}:"; echo "    ${t#*|}"; done
+  # Verifica que el pipeline acepta los argumentos (sin entrenar): reemplaza --salida por la prueba de normalizacion
+  for t in "${TRABAJOS[@]}"; do
+    c="${t#*|}"; ${c%% --salida *} --prueba-normalizacion > /dev/null || { echo "Argumentos invalidos: $c" >&2; exit 1; }
+  done
+  echo "[dry-run] argumentos aceptados por pmu_pipeline.py; no se entreno nada."
+  exit 0
+fi
+
+mkdir -p "$BASE"
+exec > >(tee -a "$BASE/lanzador.log") 2>&1
+correr() {
+  local R="${1%%|*}" c="${1#*|}"
+  mkdir -p "$R"
+  { date '+%F %T'; echo "$c"; } > "$R/comando.txt"
+  local t0; t0=$(date +%s)
+  if $c > "$R/pipeline.log" 2>&1; then
+    for npz in "$R"/pmu_sintetico*.npz; do
+      "$PY" experimentos/validar_salida.py --npz "$npz" > "${npz%.npz}.validacion.log" 2>&1 || echo "AVISO validacion $npz"
+    done
+    echo "[$(date +%T)] listo $R ($(( $(date +%s) - t0 )) s)"
+  else
+    echo "[$(date +%T)] FALLO $R; ver $R/pipeline.log"; tail -3 "$R/pipeline.log"
+  fi
+}
+echo "== [$(date '+%F %T')] inicio $EXP"
+n=0
+for t in "${TRABAJOS[@]}"; do
+  correr "$t" &
+  n=$((n + 1))
+  if [ $((n % PAR)) -eq 0 ]; then wait; fi
+done
+wait
+echo "== [$(date '+%F %T')] fin $EXP. Analisis: $PY experimentos/analisis_retos.py"
