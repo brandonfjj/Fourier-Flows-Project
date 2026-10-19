@@ -23,7 +23,11 @@ Ademas:
                                 diferencia pareada por semilla (E1b - E1)
   comparable = "no comparable" si alguna corrida usada (o la linea base de ese canal) activo la guardia de NaN
                (intentos >= 2 o lr_usado distinta de la lr inicial). intentos empieza en 1 (= sin reintento).
-Salidas: results/retos/analisis/{tabla_<EXP>,pareadas_<EXP>,E1_vs_E1b}.csv, figs/<EXP>_*.png, reporte.txt
+               Excepcion: si TODAS las corridas de una condicion usaron la guardia y terminaron con los mismos
+               intentos y la misma lr, la condicion es homogenea (el reintento reinicia el modelo desde cero con la
+               misma semilla) y se reporta con su etiqueta real, p. ej. "si (E1b: tasa constante 5e-05)".
+Salidas: results/retos/analisis/{tabla_<EXP>,pareadas_<EXP>,E1_vs_E1b}.csv, figs/<EXP>_*.png,
+         figs/E1_vs_E1b_perdida.png, reporte.txt
 """
 import argparse
 import csv
@@ -91,8 +95,35 @@ def uso_guardia(cfg, canal):
     return int(m.get("intentos", 1)) >= 2 or not np.isclose(float(m["lr_usado"]), float(cfg["lr_inicial"]))
 
 
-def marca(sel_flags):
-    return "no comparable" if any(sel_flags) else "si"
+def marca(sel_flags, etiquetas=()):
+    if any(sel_flags):
+        return "no comparable"
+    et = sorted({e for e in etiquetas if e})
+    return "si (%s)" % "; ".join(et) if et else "si"
+
+
+def etiqueta_condicion(cfg, lr):
+    g = float(cfg.get("opciones_retos", {}).get("gamma", 0.999))
+    return "tasa constante %g" % lr if g == 1.0 else "tasa inicial %g, decaimiento %g por paso" % (lr, g)
+
+
+def homologar(exp, filas):
+    """Condiciones donde TODAS las corridas usaron la guardia con el mismo resultado (intentos, lr_usado):
+    se quitan de 'no comparable' y se etiquetan con la condicion que corrio de verdad. Si alguna difiere, nada cambia."""
+    for cond in sorted({f["cond"] for f in filas}):
+        sel = [f for f in filas if f["cond"] == cond]
+        if not all(f["guardia"] for f in sel):
+            continue
+        res = {(f["intentos"], f["lr_usado"]) for f in sel}
+        if len(res) != 1:
+            p("[%s] %s: guardia con resultados distintos %s; se mantiene 'no comparable'" % (exp, cond, sorted(res)))
+            continue
+        for f in sel:
+            f["guardia"] = False
+            f["etiqueta"] = "%s: %s" % (exp, f["etiqueta_real"])
+        p("[%s] %s: las %d corridas x canal usaron la guardia con el mismo resultado (intentos %d, lr %g); "
+          "se reporta como '%s'" % (exp, cond, len({(f["semilla"], f["canal"]) for f in sel}), list(res)[0][0],
+                                   list(res)[0][1], sel[0]["etiqueta_real"]))
 
 
 def perdidas_registro(dir_corrida):
@@ -135,6 +166,7 @@ def recoger(ref, dir_exp):
         perd = perdidas_registro(dir_c)
         _, can_f, cfg_f = cargar(os.path.join(dir_c, "pmu_sintetico.npz"))   # la guardia se juzga por corrida
         guardia_c = {c: uso_guardia(cfg_f, c) for c in can_f}
+        pc = cfg_f["por_canal"]
         for ruta in sorted(glob.glob(os.path.join(dir_c, "pmu_sintetico*.npz"))):
             s, can, cfg = cargar(ruta)
             ep = cfg.get("epoca_punto", cfg["epocas"])
@@ -142,6 +174,8 @@ def recoger(ref, dir_exp):
                 pe, pv = perd.get((c, ep), (None, None))
                 filas.append(dict(met, cond=cond, semilla=sem, epoca=ep, canal=c,
                                   perdida_entren=pe, perdida_valid=pv, guardia=guardia_c[c],
+                                  intentos=int(pc[c].get("intentos", 1)), lr_usado=float(pc[c]["lr_usado"]),
+                                  etiqueta=None, etiqueta_real=etiqueta_condicion(cfg_f, float(pc[c]["lr_usado"])),
                                   no_finitos=int(np.sum(~np.isfinite(s[:, :, can.index(c)])))))
     return filas
 
@@ -164,7 +198,7 @@ def tabla(exp, filas, base, out):
                 dif = m - bm
                 ef = "" if not np.isfinite(bm) else ("si" if abs(dif) > bd else "no")
                 filas_t.append([cond, ep, c, n, k, m, d, bm, bd, dif, ef,
-                                marca([f["guardia"] for f in sel] + base[c]["_guardia"])])
+                                marca([f["guardia"] for f in sel] + base[c]["_guardia"], [f["etiqueta"] for f in sel])])
     with open(str(out / ("tabla_%s.csv" % exp)), "w", newline="") as f:
         f.write("# media +- desv entre semillas (ddof=1). base = results/runs semillas 0-2 (paso 5, min-max, 2000 ep). "
                 "efecto = |diferencia| > base_desv.\n")
@@ -197,7 +231,7 @@ def pareadas(exp, filas, out):
         for c in CH3:
             for n in METRICAS + ["perdida_entren", "perdida_valid"]:
                 for ek in eps[1:]:
-                    difs, sems, flags = [], [], []
+                    difs, sems, flags, ets = [], [], [], []
                     for sem in sorted({f["semilla"] for f in filas if f["cond"] == cond}):
                         a = [f for f in filas if f["cond"] == cond and f["semilla"] == sem and f["canal"] == c
                              and f["epoca"] == e0]
@@ -207,11 +241,12 @@ def pareadas(exp, filas, out):
                             difs.append(b[0][n] - a[0][n])
                             sems.append("s%d:%+.4g" % (sem, difs[-1]))
                             flags += [a[0]["guardia"], b[0]["guardia"]]
+                            ets += [a[0]["etiqueta"], b[0]["etiqueta"]]
                     if not difs:
                         continue
                     m, d, k = estad(difs)
                     filas_p.append([cond, c, n, "%d-%d" % (ek, e0), k, m, d, mismo_signo(difs), " ".join(sems),
-                                    marca(flags)])
+                                    marca(flags, ets)])
     with open(str(out / ("pareadas_%s.csv" % exp)), "w", newline="") as f:
         f.write("# diferencia pareada dentro de la misma corrida (misma semilla y canal); media +- desv sobre semillas\n")
         w = csv.writer(f)
@@ -240,8 +275,9 @@ def e1_vs_e1b(f1, f1b, out):
                 comunes = sorted(set(a) & set(b))
                 difs = [b[s][n] - a[s][n] for s in comunes]
                 mp, dp, k = estad(difs)
-                flags = [x["guardia"] for x in list(a.values()) + list(b.values())]
-                filas_x.append([ep, c, n, ma, da, mb, db, mb - ma, mp, dp, k, mismo_signo(difs), marca(flags)])
+                todas = list(a.values()) + list(b.values())
+                filas_x.append([ep, c, n, ma, da, mb, db, mb - ma, mp, dp, k, mismo_signo(difs),
+                                marca([x["guardia"] for x in todas], [x["etiqueta"] for x in todas])])
     with open(str(out / "E1_vs_E1b.csv"), "w", newline="") as f:
         f.write("# E1 (gamma 0.999) vs E1b (gamma 1.0); dif = E1b - E1; pareada = misma semilla\n")
         w = csv.writer(f)
@@ -283,6 +319,61 @@ def figura_e1(exp, filas_t, base, out):
                  fontsize=9)
     fig.tight_layout()
     fig.savefig(str(out / "figs" / ("%s_vs_epocas.png" % exp)), dpi=130)
+    plt.close(fig)
+
+
+def curvas_perdida(dir_exp, cada=100):
+    """{canal: (pasos, entren (semillas, pasos), {epoca: [valid por semilla]})} desde los checkpoints por canal.
+    'perdidas' guarda la perdida de entrenamiento de cada paso del intento que se uso; se toma una cada `cada`."""
+    out = {}
+    for dir_c in sorted(glob.glob(os.path.join(dir_exp, "s*_*"))):
+        for ruta in glob.glob(os.path.join(dir_c, "pmu_sintetico_canales", "canal_*.npz")):
+            z = np.load(ruta)
+            meta = json.loads(str(z["meta"]))
+            if "perdidas" not in z.files:
+                continue
+            per = z["perdidas"]
+            pasos = sorted(set(range(0, len(per), cada)) | {len(per) - 1})
+            d = out.setdefault(meta["nombre"], [pasos, [], {}])
+            d[1].append(per[pasos])
+            for r in meta.get("registro_puntos", []):
+                if r["perdida_valid"] is not None:
+                    d[2].setdefault(r["epoca"], []).append(r["perdida_valid"])
+    return out
+
+
+def figura_perdida_e1_e1b(raiz, filas1b, out):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    et = sorted({f["etiqueta"] or f["etiqueta_real"] for f in filas1b})
+    variantes = [("E1", "E1: tasa 1e-4, decaimiento 0.999 por paso", "#2a78d6"),
+                 ("E1b", "E1b: " + "; ".join(e.replace("E1b: ", "") for e in et), "#eb6834")]
+    curvas = {v: curvas_perdida(os.path.join(raiz, v)) for v, _, _ in variantes}
+    fig, ejes = plt.subplots(1, len(CH3), figsize=(5.2 * len(CH3), 4.0))
+    for ax, c in zip(ejes, CH3):
+        for v, etq, col in variantes:
+            if c not in curvas[v]:
+                continue
+            pasos, tr, va = curvas[v][c]
+            tr = np.asarray(tr)
+            m, d = tr.mean(axis=0), tr.std(axis=0, ddof=1) if len(tr) > 1 else np.zeros(tr.shape[1])
+            ax.plot(pasos, m, color=col, lw=2, label="%s, entrenamiento (n=%d)" % (etq, len(tr)))
+            ax.fill_between(pasos, m - d, m + d, color=col, alpha=0.18, lw=0)
+            eps = sorted(va)
+            vm = [np.mean(va[e]) for e in eps]
+            vd = [np.std(va[e], ddof=1) if len(va[e]) > 1 else 0 for e in eps]
+            ax.errorbar(eps, vm, yerr=vd, color=col, ls="none", marker="o", ms=8, mfc="white", mew=2,
+                        capsize=3, label="%s, validacion" % v)
+        ax.set_title(c, fontsize=10)
+        ax.set_xlabel("epocas (= actualizaciones)")
+        ax.grid(alpha=0.25)
+    ejes[0].set_ylabel("perdida (NLL media por ventana)")
+    ejes[0].legend(fontsize=7, frameon=False)
+    fig.suptitle("Perdida contra epocas: media de 3 semillas, franja = +- desv. Entrenamiento cada 100 pasos; "
+                 "validacion solo en 2000, 4000 y 8000 (unicos puntos registrados)", fontsize=9)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.savefig(str(out / "figs" / "E1_vs_E1b_perdida.png"), dpi=130)
     plt.close(fig)
 
 
@@ -349,6 +440,7 @@ def main():
         malos = sorted({(f["cond"], f["semilla"], f["epoca"], f["canal"]) for f in filas if f["no_finitos"]})
         if malos:
             p("[%s] AVISO: valores no finitos en %s" % (exp, malos))
+        homologar(exp, filas)
         guard = sorted({(f["cond"], f["semilla"], f["canal"]) for f in filas if f["guardia"]})
         if guard:
             p("[%s] AVISO: guardia de NaN usada (no comparable): %s" % (exp, guard))
@@ -362,6 +454,7 @@ def main():
         hechos += 1
     if "E1" in por_exp and "E1b" in por_exp:
         e1_vs_e1b(por_exp["E1"], por_exp["E1b"], out)
+        figura_perdida_e1_e1b(a.raiz, por_exp["E1b"], out)
     with open(str(out / "reporte.txt"), "w") as f:
         f.write("\n".join(_rep) + "\n")
     p("\nExperimentos analizados: %d. Salida en %s" % (hechos, out))
