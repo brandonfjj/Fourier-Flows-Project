@@ -117,11 +117,16 @@ for r in glob.glob(os.path.join(sys.argv[1], "pmu_sintetico*.json")):
 }
 echo "== [$(date '+%F %T')] inicio $EXP"
 info_git; info_memoria
+# Se espera solo a los PID de las corridas: un wait sin argumentos tambien espera al tee de "exec > >(tee ...)",
+# que no termina hasta que el script cierra su salida (cuelgue observado con bash 5.1 el 2026-10-18).
+# Con PIDS vacio, wait "${PIDS[@]}" equivaldria a un wait sin argumentos: por eso la condicion.
 n=0
+PIDS=()
 for t in "${TRABAJOS[@]}"; do
   correr "$t" &
+  PIDS+=($!)
   n=$((n + 1))
-  if [ $((n % PAR)) -eq 0 ]; then wait; fi
+  if [ $((n % PAR)) -eq 0 ]; then wait "${PIDS[@]}"; PIDS=(); fi
 done
-wait
+if [ ${#PIDS[@]} -gt 0 ]; then wait "${PIDS[@]}"; fi
 echo "== [$(date '+%F %T')] fin $EXP. Analisis: $PY experimentos/analisis_retos.py"
