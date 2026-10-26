@@ -33,6 +33,17 @@ OPCIONES DE LOS RETOS (2026-10-18). Con sus valores por defecto el resultado es 
                            todo el canal (para que "fuera de rango" sea el mismo).
   --display N     (0 = epocas/5)  cada cuantos pasos se escribe la perdida en fit_*.log
   --prueba-normalizacion   prueba de ida y vuelta de las tres normalizaciones con los datos reales y sale
+
+SALIDA Y PESOS (2026-10-25):
+  --n_muestras N  (19953)  ventanas sinteticas por canal. 19953 = 20001 - 48 = las ventanas de 48 con paso 1 que usa el
+                           TimeGAN. Con 0 salen tantas como ventanas de entrenamiento (3991 con paso 5: las semillas 1 y 2
+                           de la candidata salieron asi por no pasar --n_muestras). Al inicio se imprime n_muestras y la
+                           forma esperada de la salida.
+  --guardar-pesos          (apagado) guarda por canal canal_<i>_<nombre>.pt con el state_dict FINAL, los puntos de
+                           --guardar-en y todo lo que hace falta para volver a muestrear sin reentrenar: fft_mean y
+                           fft_std (atributos de fit(), NO estan en el state_dict), d, k, hidden, n_flows, el estado del
+                           generador aleatorio tras crear el modelo, min/max y parametros de normalizacion. No cambia
+                           la salida ni la firma; con --reanudar los canales omitidos no se vuelven a guardar.
 """
 import argparse
 import contextlib
@@ -90,8 +101,23 @@ def hacer_ventanas(serie, paso):
     return np.stack([serie[i:i + VENTANA] for i in inicios])  # (n, 49)
 
 
+N_MUESTRAS_TIMEGAN = 19953   # 20001 - 48: ventanas de 48 con paso 1 del TimeGAN (range(len - seq_len))
+
+
 def ruta_checkpoint(dir_tmp, indice, nombre):
     return os.path.join(dir_tmp, "canal_%02d_%s.npz" % (indice, nombre))
+
+
+def ruta_pesos(dir_tmp, indice, nombre):
+    return os.path.join(dir_tmp, "canal_%02d_%s.pt" % (indice, nombre))
+
+
+def n_ventanas_entrenamiento(n_filas, paso, valid_bloque):
+    """Numero de ventanas de entrenamiento de un canal (mismo calculo que entrenar_canal)."""
+    n = n_filas
+    if valid_bloque:
+        n = n_filas - int(round(FRACCION_VALID * n_filas)) - HUECO_VALID
+    return len(range(0, n - VENTANA + 1, paso))
 
 
 def firma_de(cfg):
@@ -236,6 +262,16 @@ def entrenar_canal(args):
             return {"indice": indice, "nombre": nombre, "ok": False, "lr_usado": lr,
                     "intentos": intentos, "error": "NaN tras todos los reintentos"}
 
+        if cfg.get("guardar_pesos"):   # ANTES de load_state_dict de los puntos intermedios (cambia los pesos)
+            torch.save({"state_dict": modelo.state_dict(),
+                        "state_dict_puntos": dict(estados),
+                        "fft_mean": modelo.fft_mean, "fft_std": modelo.fft_std, "d": modelo.d, "k": modelo.k,
+                        "hidden": cfg["hidden"], "n_flows": cfg["n_flows"], "fft_size": VENTANA, "normalize": True,
+                        "rng_tras_init": rng_tras_init, "semilla_canal": semilla, "lr_usado": lr,
+                        "epocas": epocas, "min": mn, "max": mx, "norm": cfg.get("norm", "minmax"),
+                        "params_norm": params_norm},
+                       ruta_pesos(cfg["dir_tmp"], indice, nombre))
+
         sint = sint[:, :RECORTE].astype(np.float64)
         desnorm = desnormalizar(sint)
         extra = {}
@@ -282,8 +318,9 @@ def main():
     p.add_argument("--paso", type=int, default=5)
     p.add_argument("--hidden", type=int, default=200)
     p.add_argument("--n_flows", type=int, default=3)
-    p.add_argument("--n_muestras", type=int, default=0,
-                   help="Ventanas sinteticas por canal (0 = igual que las reales de entrenamiento)")
+    p.add_argument("--n_muestras", type=int, default=N_MUESTRAS_TIMEGAN,
+                   help="Ventanas sinteticas por canal (por defecto 19953 = ventanas del TimeGAN; "
+                        "0 = igual que las reales de entrenamiento)")
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--max_reintentos", type=int, default=2)
     p.add_argument("--canales", default="", help="Subconjunto separado por comas (para pruebas)")
@@ -296,6 +333,8 @@ def main():
     p.add_argument("--valid-bloque", dest="valid_bloque", action="store_true",
                    help="Reserva el ultimo 15 %% (hueco de 47) y registra su perdida en cada punto")
     p.add_argument("--display", type=int, default=0, help="Paso del registro de perdida (0 = epocas/5)")
+    p.add_argument("--guardar-pesos", dest="guardar_pesos", action="store_true",
+                   help="Guarda por canal un .pt con pesos y estadisticos para volver a muestrear sin reentrenar")
     p.add_argument("--prueba-normalizacion", dest="prueba_normalizacion", action="store_true",
                    help="Solo prueba ida y vuelta de las normalizaciones con los datos reales")
     a = p.parse_args()
@@ -327,12 +366,20 @@ def main():
 
     datos = cargar_csv(a.csv, canales)
     print("CSV: %d filas, %d canales" % datos.shape)
+    n_ent = n_ventanas_entrenamiento(datos.shape[0], a.paso, a.valid_bloque)
+    n_out = a.n_muestras or n_ent
+    print("n_muestras = %d%s | ventanas de entrenamiento por canal = %d | forma esperada de la salida: (%d, %d, %d)" % (
+        a.n_muestras, " (0 = igual que las de entrenamiento)" if a.n_muestras == 0 else "", n_ent, n_out, RECORTE,
+        len(canales)))
+    if n_out != N_MUESTRAS_TIMEGAN:
+        print("AVISO: la salida tendra %d ventanas por canal, no las %d del TimeGAN." % (n_out, N_MUESTRAS_TIMEGAN))
 
     cfg = {"paso": a.paso, "lr": a.lr, "epocas": a.epocas, "hidden": a.hidden,
            "n_flows": a.n_flows, "semilla": a.semilla, "n_muestras": a.n_muestras,
            "max_reintentos": a.max_reintentos, "dir_tmp": dir_tmp,
            "raiz_repo": os.getcwd(), "norm": a.norm, "margen": a.margen, "gamma": a.gamma,
-           "guardar_en": guardar_en, "valid_bloque": a.valid_bloque, "display": a.display}
+           "guardar_en": guardar_en, "valid_bloque": a.valid_bloque, "display": a.display,
+           "guardar_pesos": a.guardar_pesos}
     firma = firma_de(cfg)
 
     tareas = []
