@@ -29,7 +29,8 @@ from sklearn.metrics import accuracy_score
 from utils import train_test_divide, extract_time, batch_generator
 
 
-def discriminative_score_metrics (ori_data, generated_data, split=None, iterations=2000, seed=None, return_acc=False):
+def discriminative_score_metrics (ori_data, generated_data, split=None, iterations=2000, seed=None, return_acc=False,
+                                  hidden_dim=None):
   """Use post-hoc RNN to classify original data and synthetic data
   
   ADAPTACION (Fourier Flows): copia de la funcion original con cuatro cambios, el resto es identico:
@@ -38,6 +39,7 @@ def discriminative_score_metrics (ori_data, generated_data, split=None, iteratio
     - iterations: 2000 por defecto, como el original.
     - seed: fija np.random y tf (el original no fija semilla).
     - return_acc: devuelve (score, exactitud) en vez de solo score. Se cierra la sesion al terminar.
+    - hidden_dim: None = regla del original (int(dim/2)); un entero lo fija (p. ej. 10 con 3 canales).
   
   Args:
     - ori_data: original data
@@ -62,7 +64,8 @@ def discriminative_score_metrics (ori_data, generated_data, split=None, iteratio
      
   ## Builde a post-hoc RNN discriminator network 
   # Network parameters
-  hidden_dim = int(dim/2)
+  if hidden_dim is None:
+    hidden_dim = int(dim/2)
   batch_size = 128
     
   # Input place holders
