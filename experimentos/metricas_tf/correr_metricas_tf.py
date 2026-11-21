@@ -11,6 +11,9 @@ Fuentes (lo que juega el papel de "sintetico"):
                canales, conserva el contenido por canal); se baraja dentro de cada lado, sin cruzar bloques
   ff_base      Fourier Flows, semilla 0 de la linea base (results/runs/s0_e2000_lr1e-4_p5_rep)
   ff_candidata Fourier Flows, candidata semilla 0 (5e-5 constante, 8000 ep.; results/runs/candidata_s0)
+  timegan      (solo con --timegan archivo.npy) ventanas del TimeGAN (N, 48, 20) en el orden de CANALES; --escala 01
+               (por defecto: generated_data de timegan(), escala (x-min)/(max-min+1e-7)) o fisica. Mismo procedimiento
+               que ff_* (subconjuntos aleatorios disjuntos, --recorte no|si). Sin --timegan nada cambia.
 Para ff_*: subconjuntos aleatorios disjuntos (entrenamiento y prueba) del mismo tamano que los reales de cada lado;
 desnormalizados -> escala TimeGAN con el min/max real; --recorte no|si (recorte a [0,1]; se declara en el CSV).
 
@@ -45,6 +48,7 @@ VARIANTES = {  # columnas que se QUITAN de la entrada (la ultima, L4Vc, es el ob
     "sin_L4Ic": [ID("L4Ic_FLT")],
     "sin_faseC": [ID(n) for n in ("BUS10Vc", "BUS14Vc", "L2Ic_FLT", "L2Vc_FLT", "L2In_FLT", "L4Ic_FLT", "L4In_FLT")],
 }
+TIMEGAN = {"ruta": "", "escala": "01"}
 CAMPOS = ["fuente", "recorte", "metrica", "variante", "semilla", "score", "acc", "fuera_pct", "n_ent", "n_prueba",
           "iteraciones", "segundos"]
 
@@ -64,9 +68,15 @@ def conjuntos(fuente, recorte, real_tr, real_te, mn, mx, semilla):
         return real_tr, real_te, 0.0
     if fuente == "barajado":
         return barajar_canales(real_tr, rng), barajar_canales(real_te, rng), 0.0
-    z = np.load(str(RUTAS_FF[fuente]))
-    assert np.allclose(z["minimos"], mn, rtol=1e-6) and np.allclose(z["maximos"], mx, rtol=1e-6), "min/max distintos"
-    s = P.normalizar(z["sintetico"], mn, mx)
+    if fuente == "timegan":
+        s = np.load(str(TIMEGAN["ruta"])).astype(np.float64)
+        assert s.ndim == 3 and s.shape[1:] == (48, 20), "--timegan: se esperaba (N, 48, 20), recibido %s" % (s.shape,)
+        if TIMEGAN["escala"] == "fisica":
+            s = P.normalizar(s, mn, mx)
+    else:
+        z = np.load(str(RUTAS_FF[fuente]))
+        assert np.allclose(z["minimos"], mn, rtol=1e-6) and np.allclose(z["maximos"], mx, rtol=1e-6), "min/max distintos"
+        s = P.normalizar(z["sintetico"], mn, mx)
     fuera = 100.0 * float(((s < 0) | (s > 1)).mean())
     p = rng.permutation(len(s))
     a, b = p[:len(real_tr)], p[len(real_tr):len(real_tr) + len(real_te)]
@@ -97,9 +107,16 @@ def main():
     a.add_argument("--humo", action="store_true", help="real contra real, 50 iteraciones, subconjunto pequeno")
     a.add_argument("--dry-run", dest="dry", action="store_true", help="solo lista las corridas")
     a.add_argument("--maximo-ventanas", dest="maxv", type=int, default=0, help="recorta cada lado (solo pruebas)")
+    a.add_argument("--timegan", default="", help="ventanas del TimeGAN .npy (N, 48, 20); agrega la fuente 'timegan'")
+    a.add_argument("--escala", default="01", choices=["01", "fisica"])
     a = a.parse_args()
+    TIMEGAN.update(ruta=a.timegan, escala=a.escala)
 
     fuentes = [f for f in a.fuentes.split(",") if f]
+    if a.timegan and "timegan" not in fuentes:
+        fuentes.append("timegan")
+    if "timegan" in fuentes and not a.timegan:
+        sys.exit("fuente timegan sin --timegan")
     metricas = [m for m in a.metricas.split(",") if m]
     variantes = [v for v in a.variantes.split(",") if v]
     semillas = [int(s) for s in a.semillas.split(",") if s]
@@ -108,7 +125,7 @@ def main():
 
     plan = []
     for f in fuentes:
-        for r in (a.recorte.split(",") if f.startswith("ff_") else ["no"]):
+        for r in (a.recorte.split(",") if f.startswith("ff_") or f == "timegan" else ["no"]):
             for sd in semillas:
                 if "disc" in metricas:
                     plan.append((f, r, "disc", "-", sd))
