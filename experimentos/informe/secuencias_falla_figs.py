@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""secuencias_falla_figs.py -- Figuras de los pasos 8 (componentes simetricas) y 9 (ventanas tipo falla).
+"""secuencias_falla_figs.py -- Figuras de componentes simetricas y de ventanas tipo falla.
 Las llama figuras.py; leen results/informe/datos/{secuencias.csv, falla.csv, amplitud_va_bus10.npz}."""
 import csv
 import sys

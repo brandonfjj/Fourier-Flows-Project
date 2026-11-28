@@ -3,7 +3,7 @@
 # maximo 3 simultaneas, 4 hilos cada una. Argumentos identicos a results/runs/acoplefft_BUS10_s0/comando.txt
 # salvo --grupo, --semilla y la carpeta (results/runs/acoplefft_<grupo>_s<s>/).
 # Despues de las 9 corridas espera results/acople/LISTO_codigo_2_3 y corre experimentos/post_acople_grupos.sh
-# (pasos 2 y 3 para BUS10, BUS14, L2V y L4V). Al final crea results/acople/TERMINADO_13nov.
+# (analisis posterior para BUS10, BUS14, L2V y L4V). Al final crea results/acople/TERMINADO_13nov.
 # Desacoplado:  setsid nohup experimentos/lanzar_acople_grupos.sh > /dev/null 2>&1 &
 # Solo mostrar los comandos:  experimentos/lanzar_acople_grupos.sh --dry-run
 # Variables (pruebas): EPOCAS=8000  RAIZ=results  MAXPAR=3. No borra nada; omite carpetas con contenido.
@@ -82,11 +82,11 @@ until [ -f "$RAIZ/acople/LISTO_codigo_2_3" ]; do
   if [ $n -ge 720 ]; then log "ABORTA: 12 h sin LISTO_codigo_2_3"; exit 1; fi
 done
 if [ -x experimentos/post_acople_grupos.sh ]; then
-  log "inicio post_acople_grupos.sh (pasos 2 y 3)"
+  log "inicio post_acople_grupos.sh"
   experimentos/post_acople_grupos.sh >> "$LOG" 2>&1
   log "post_acople_grupos.sh codigo $?"
 else
-  log "FALTA experimentos/post_acople_grupos.sh ejecutable: no se corren los pasos 2 y 3"
+  log "FALTA experimentos/post_acople_grupos.sh ejecutable: no se corre el analisis posterior"
 fi
 date '+%F %T' > "$RAIZ/acople/TERMINADO_13nov"
 log "fin"

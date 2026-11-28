@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-prueba_timegan.py -- Prueba del procedimiento --timegan (paso 5): guarda las ventanas de (b) BUS10 s0 en el formato
+prueba_timegan.py -- Prueba del procedimiento --timegan: guarda las ventanas de (b) BUS10 s0 en el formato
 esperado para el TimeGAN y comprueba que la columna "TimeGAN" sale identica a la de (b).
 
 Archivo de prueba (N, 48, 20) en el orden de CANALES: BUS10Va/b/c = (b) BUS10 s0 (results/runs/acoplefft_BUS10_s0);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lanzar_bus10_final.sh -- Espera a que termine la opcion (b) (results/acople/TERMINADO_dft_fase), luego:
-#   1. analisis_bus10.py (pasos 2-5 con real, barajado, candidata, (a) y (b)) -> results/acople/
+#   1. analisis_bus10.py (metricas por fase con real, barajado, candidata, (a) y (b)) -> results/acople/
 #   2. metricas_tf/disc_bus10.py (discriminativa de 3 canales, semilla 0, sin y con recorte) -> results/acople/disc_bus10.csv
 #   3. analisis_bus10.py --solo-tabla (agrega la fila de la discriminativa a tabla_bus10.md/.csv)
 # Desacoplado:  setsid nohup experimentos/lanzar_bus10_final.sh > /dev/null 2>&1 &

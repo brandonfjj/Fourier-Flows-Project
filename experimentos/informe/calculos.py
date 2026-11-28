@@ -58,7 +58,7 @@ def ruido_absoluto():
               "p_alta_sint", "p_alta_sr", "rms_alta_real", "rms_alta_sint"], filas)
 
 
-# ------------------------------------------------------------------ pasos 8 y 9
+# ------------------------------------------------------------------ componentes simetricas y ventanas tipo falla
 def secuencias_y_falla():
     from scipy.stats import wasserstein_distance as w1
     fs, ff = [], []
