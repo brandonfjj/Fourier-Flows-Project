@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-verificar.py -- Paso 11 del informe: verificacion cruzada (solo lectura; no entrena nada).
+verificar.py -- Verificacion cruzada de los numeros del informe (solo lectura; no entrena nada).
 
 A) Recalcula de forma independiente 5 numeros de numeros_clave.md con codigo propio (pandas para el CSV, ajuste de
    senoide con lstsq, ventanas y W1 escritos aqui; sin graficas_comparacion, metricas_semillas ni analisis_grupo):
@@ -216,7 +216,7 @@ def parte_b():
 
 
 def main():
-    p("# Verificación cruzada (paso 11)")
+    p("# Verificación cruzada")
     p("")
     p("Generado por `experimentos/informe/verificar.py`. Tolerancia: diferencia relativa ≤ 0.6 % frente al número "
       "publicado (que está redondeado a 3-4 cifras).")

@@ -34,7 +34,7 @@ SEMILLAS = [0, 1, 2]
 MODELOS = ["cand", "acop", "fft"]
 PATRON = {"cand": "candidata_s%d", "acop": "acople_%s_s%d", "fft": "acoplefft_%s_s%d"}
 
-# Colores fijos (pedido del usuario): real gris oscuro, candidata azul, (a) naranja, (b) verde, TimeGAN morado,
+# Colores fijos: real gris oscuro, candidata azul, (a) naranja, (b) verde, TimeGAN morado,
 # barajado gris claro. Codificacion secundaria (estilo de linea / trama) para no depender solo del color.
 COLOR = {"real": "#3a3a3a", "cand": "#2a78d6", "acop": "#eb6834", "fft": "#1baf7a", "tg": "#8a5cc2",
          "barajado": "#b8b8b8"}
@@ -53,7 +53,7 @@ _T = np.arange(48) / FS
 BASE_SEN = np.column_stack([np.ones(48), np.cos(2 * np.pi * F0 * _T), np.sin(2 * np.pi * F0 * _T)])
 PINV_SEN = np.linalg.pinv(BASE_SEN)
 
-# Zonas (indices de inicio de ventana de 48), CLAUDE.md: excluir 1501-4582 y 10500-13800; L4: 5700-10400.
+# Zonas (indices de inicio de ventana de 48), zona sana: excluir 1501-4582 y 10500-13800; L4: 5700-10400.
 def mascara_sana(n_ventanas, grupo):
     i = np.arange(n_ventanas)
     fin = i + 47

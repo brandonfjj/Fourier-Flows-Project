@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# post_acople_grupos.sh -- Pasos 2 y 3 de la tarea del 13 de noviembre para BUS10, BUS14, L2V y L4V (no entrena modelos FF).
+# post_acople_grupos.sh -- Analisis posterior a las corridas de (b) para BUS10, BUS14, L2V y L4V (no entrena modelos FF).
 # Lo llama lanzar_acople_grupos.sh cuando terminan las 9 corridas de (b) y existe results/acople/LISTO_codigo_2_3.
-#   1. ruido_acople.py (paso 3)                       -> results/acople/ruido/, results/acople/figs_ruido/
-#   2. analisis_grupo.py --grupo G --b-parcial (paso 2) -> results/acople/grupos/G/ (metricas, tabla, figuras)
+#   1. ruido_acople.py                                -> results/acople/ruido/, results/acople/figs_ruido/
+#   2. analisis_grupo.py --grupo G --b-parcial -> results/acople/grupos/G/ (metricas, tabla, figuras)
 #   3. metricas_tf/disc_grupo.py (discriminativa de 3 canales, hidden=1 y hidden=10, semillas 0-2) para BUS14, L2V y
 #      L4V (BUS10 ya la tiene en results/acople/disc_bus10*.csv); un proceso por grupo en paralelo
 #   4. analisis_grupo.py --solo-tabla (agrega la discriminativa) y --resumen -> results/acople/tabla_tensiones.md

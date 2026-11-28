@@ -124,7 +124,7 @@ def leer(ruta):
         return list(csv.DictReader(f))
 
 
-# ================================================================== paso 1: ruido absoluto
+# ================================================================== ruido absoluto
 def t_ruido_absoluto():
     filas_csv = leer(C.DATOS_INF / "ruido_absoluto.csv")
     filas = []
@@ -369,8 +369,8 @@ def t_tiempos():
          "GPU). Parámetros [medido] contando los de FourierFlowSafe/FourierFlowFase (hidden 200, 3 flujos); el de (b) "
          "coincide con el .pt guardado. d = 49 (DFT de 49 por canal), 147 (una DFT de 147 sobre las 3 fases), "
          "150 = 3 × (25 Re + 25 Im) en (b).",
-         "Tiempos de (b) en BUS14 (~3300 s) más altos por pruebas de TensorFlow simultáneas el 13 de noviembre "
-         "(informe_tarea_13nov.md); candidata s1 y s2 corrieron a la vez (mismo instante de inicio). TimeGAN: "
+         "Tiempos de (b) en BUS14 (~3300 s) más altos por pruebas de TensorFlow simultáneas el 13 de noviembre; "
+         "candidata s1 y s2 corrieron a la vez (mismo instante de inicio). TimeGAN: "
          "configuración de su autor; tiempo y parámetros no medidos aquí."])
 
 
@@ -433,7 +433,7 @@ def t_config_ff():
         "T_config_ff", "Configuración final de Fourier Flows (b)",
         [(None, ["hiperparámetro", "valor"], filas, "lp{8.5cm}")],
         ["[medido] de results/runs/acoplefft_BUS10_s0/pmu_sintetico.json y comando.txt (los 12 comandos solo difieren en "
-         "--grupo, --semilla y --salida; informe_tarea_13nov.md). Comando: " +
+         "--grupo, --semilla y --salida). Comando: " +
          cmd.replace(str(C.ROOT) + "/", "").replace(str(Path.home()) + "/", "~/")])
 
 

@@ -4,14 +4,14 @@
 calculos.py -- Calculos nuevos para el informe final (solo lectura de resultados existentes; no entrena nada).
 
 Escribe en results/informe/datos/ (aborta si ya existe un CSV salvo --sobrescribir):
-  ruido_absoluto.csv  paso 1: rugosidad ABSOLUTA (media de |2.a diferencia|, escala minmax) y potencia absoluta de la
+  ruido_absoluto.csv  rugosidad ABSOLUTA (media de |2.a diferencia|, escala minmax) y potencia absoluta de la
                       banda alta (k = 13..24, 5.4-10 kHz) de la ventana SIN su recta, real y modelos, por grupo, fase y
                       semilla. Sale de results/acople/ruido/{rugosidad_posicion,cociente_espectral}.csv (ruido_acople.py).
                       Potencia: suma de la media de |rfft|^2 (sin normalizar) en esos bins; tambien el RMS equivalente
                       de la banda (Parseval, fraccion del rango minmax).
-  secuencias.csv      paso 8: |V0|/|V1| y |V2|/|V1| por ventana de 48 con la senoide de 49.9 Hz (fisico), media, desv.
+  secuencias.csv      |V0|/|V1| y |V2|/|V1| por ventana de 48 con la senoide de 49.9 Hz (fisico), media, desv.
                       y W1 contra el real; real con todas las ventanas y en zona sana.
-  falla.csv           paso 9: fraccion de ventanas con amplitud ajustada de Va < 31 % del pico sano (mediana de la
+  falla.csv           fraccion de ventanas con amplitud ajustada de Va < 31 % del pico sano (mediana de la
                       amplitud ajustada de Va en la zona sana del real).
   timegan_base.csv    radio PCA (filas = instantes, 3 canales) y fraccion de varianza, base de timegan_parcial.py.
   amplitud_va_bus10.npz, desfases_bus10.npz: arreglos para las figuras.
@@ -35,7 +35,7 @@ def escribir(ruta, cab, filas):
     print("escrito", ruta, len(filas), "filas")
 
 
-# ------------------------------------------------------------------ paso 1
+# ------------------------------------------------------------------ ruido absoluto
 def ruido_absoluto():
     import pandas as pd
     rp = pd.read_csv(str(C.ACOPLE / "ruido" / "rugosidad_posicion.csv"))

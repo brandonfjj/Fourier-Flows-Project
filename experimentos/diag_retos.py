@@ -341,7 +341,7 @@ def ajuste_seno(w):
 
 
 def regimen_real(canal, n):
-    """Regimen por inicio de ventana (limites de CLAUDE.md / metricas_semillas): sano, falla, sobretension."""
+    """Regimen por inicio de ventana (mismos limites que metricas_semillas.py): sano, falla, sobretension."""
     r = np.array(["sano"] * n, dtype=object)
     fin_falla = 5700 if canal.startswith("L4") else 4600     # en L4 la falla se extiende hasta ~5600
     r[1500:fin_falla] = "falla"
